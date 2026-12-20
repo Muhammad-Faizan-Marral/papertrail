@@ -8,9 +8,9 @@ import { attachWorkspaceCookie, getOrCreateWorkspaceId } from "@/lib/workspace";
 
 export const runtime = "nodejs";
 
-export async function POST(request: NextRequest,  res: NextResponse,) {
+export async function POST(request: NextRequest) {
   try {
-      const { workspaceId, isNew } = getOrCreateWorkspaceId(request);
+    const { workspaceId, isNew } = getOrCreateWorkspaceId(request);
     const formData = await request.formData();
     const file = formData.get("file");
 
@@ -34,11 +34,11 @@ export async function POST(request: NextRequest,  res: NextResponse,) {
     const buffer = Buffer.from(await file.arrayBuffer());
     const pageTexts: string[] = [];
     await pdfParse(buffer, {
-      pagerender: async (pageData) => {
+      pagerender: async (pageData: {
+        getTextContent: () => Promise<{ items: { str?: string }[] }>;
+      }) => {
         const content = await pageData.getTextContent();
-        const pageText = content.items
-          .map((item: { str?: string }) => item.str ?? "")
-          .join(" ");
+        const pageText = content.items.map((item) => item.str ?? "").join(" ");
         pageTexts.push(pageText);
         return pageText;
       },
@@ -53,8 +53,9 @@ export async function POST(request: NextRequest,  res: NextResponse,) {
     for (const [pageIndex, pageText] of pageTexts.entries()) {
       const pageChunks = await splitter.splitText(pageText);
       for (const pageChunk of pageChunks) {
-        const content = pageChunk.trim();
-        if (content) {
+        // whitespace clean + minimum length check yahin kar diya
+        const content = pageChunk.replace(/\s+/g, " ").trim();
+        if (content.length >= 10) {
           chunks.push(
             new Document({
               pageContent: content,
@@ -71,33 +72,19 @@ export async function POST(request: NextRequest,  res: NextResponse,) {
         { status: 422 },
       );
     }
-    const validChunks = chunks
-      .map((doc) => ({
-        ...doc,
-        pageContent: doc.pageContent.replace(/\s+/g, " ").trim(),
-      }))
-      .filter((doc) => doc.pageContent.length >= 10);
 
-    if (validChunks.length === 0) {
-      return NextResponse.json(
-        { error: "No extractable text found in PDF." },
-        { status: 400 },
-      );
-    }
-
-    // Sanity check: confirm embeddings actually return dimensions > 0
+    // Sanity check: embeddings ki dimensions > 0 hain ya nahi
     const probeEmbeddings = new GoogleGenerativeAIEmbeddings({
       apiKey: process.env.GOOGLE_API_KEY,
       model: process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001",
     });
 
-    const sampleVec = await probeEmbeddings.embedQuery(
-      validChunks[0].pageContent,
-    );
+    const sampleVec = await probeEmbeddings.embedQuery(chunks[0].pageContent);
 
     if (!Array.isArray(sampleVec) || sampleVec.length === 0) {
       return NextResponse.json(
         {
+          status: "error",
           error:
             "Embedding model returned 0 dimensions. Check model name and GOOGLE_API_KEY.",
         },
@@ -106,15 +93,15 @@ export async function POST(request: NextRequest,  res: NextResponse,) {
     }
 
     const vectorStore = await getVectorStore();
-    await vectorStore.addDocuments(validChunks);
-    attachWorkspaceCookie(res, workspaceId, isNew)
-    
-    return NextResponse.json({
+    await vectorStore.addDocuments(chunks);
+
+    const res = NextResponse.json({
       status: "success",
       fileName: file.name,
       chunkCount: chunks.length,
       pageCount: pageTexts.length,
     });
+    return attachWorkspaceCookie(res, workspaceId, isNew);
   } catch (error) {
     console.error("PDF ingestion failed:", error);
     return NextResponse.json(
