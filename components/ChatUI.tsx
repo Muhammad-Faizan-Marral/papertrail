@@ -150,7 +150,7 @@ export default function ChatUI() {
             <FileText size={19} strokeWidth={2.2} />
           </span>
           <span className="text-[17px] font-semibold tracking-[-0.4px] text-[#1d2735]">
-            papertrail
+            Papertrail
           </span>
         </Link>
 
